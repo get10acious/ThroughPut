@@ -32,15 +32,54 @@ class BaseRouter:
         self.prompt_manager = prompt_manager
         self.response_formatter = ResponseFormatter()
 
-    async def run(self, message: Message) -> Dict[str, Any]:
+    def _validate_classification(self, classification: Dict[str, Any]) -> Dict[str, Any]:
+        print("🧭 FUNCTION NAME: _validate_classification, FILE_NAME: backend/generators/base_router.py")
+        """Validate and fix classification response format"""
+        if not isinstance(classification, dict):
+            logger.warning(f"Classification is not a dict: {type(classification)}")
+            return {
+                "category": "clear_intent_product",
+                "confidence": 50,
+                "reasoning": "Defaulted due to invalid classification format"
+            }
+
+        if "category" not in classification:
+            logger.warning(f"Classification missing 'category' key: {classification}")
+            classification["category"] = "clear_intent_product"
+
+        if "confidence" not in classification:
+            logger.warning(f"Classification missing 'confidence' key: {classification}")
+            classification["confidence"] = 50
+
+        valid_categories = ["politics", "chitchat", "vague_intent_product", "clear_intent_product", "do_not_respond"]
+        if classification["category"] not in valid_categories:
+            logger.warning(f"Invalid category '{classification['category']}', defaulting to 'clear_intent_product'")
+            classification["category"] = "clear_intent_product"
+
+        return classification
+
+    async def run(self, message: Message, sql_mode: bool = True) -> Dict[str, Any]:
+        print("🧭 FUNCTION NAME: run, FILE_NAME: backend/generators/base_router.py")
         chat_history = self.session_manager.get_formatted_chat_history(
             message.session_id, message.history_management_choice, "message_only"
         )
-        classification, input_tokens, output_tokens, time_taken = await self.determine_route(
-            message, chat_history  # Pass as list of dicts
-        )
+
+        try:
+            classification, input_tokens, output_tokens, time_taken = await self.determine_route(
+                message, chat_history  # Pass as list of dicts
+            )
+        except Exception as e:
+            logger.error(f"Error in determine_route: {str(e)}")
+            # Create a fallback classification
+            classification = {
+                "category": "clear_intent_product",
+                "confidence": 50,
+                "reasoning": f"Fallback due to error: {str(e)}"
+            }
+            input_tokens, output_tokens, time_taken = 0, 0, 0.0
+
         response = await self.handle_route(
-            classification, message, chat_history, input_tokens, output_tokens, time_taken
+            classification, message, chat_history, input_tokens, output_tokens, time_taken, sql_mode=sql_mode
         )
         return response
 
@@ -49,17 +88,23 @@ class BaseRouter:
         message: Message,
         chat_history: List[Dict[str, str]],
     ) -> Tuple[Dict[str, Any], int, int, float]:
+        print("🧭 FUNCTION NAME: determine_route, FILE_NAME: backend/generators/base_router.py")
         raise NotImplementedError("Subclasses must implement determine_route method")
 
     async def handle_route(
-        self,
-        classification: Dict[str, Any],
-        message: Message,
-        chat_history: List[Dict[str, str]],
-        input_tokens: int,
-        output_tokens: int,
-        time_taken: float,
+            self,
+            classification: Dict[str, Any],
+            message: Message,
+            chat_history: List[Dict[str, str]],
+            input_tokens: int,
+            output_tokens: int,
+            time_taken: float,
+            sql_mode: bool = True,
     ) -> Dict[str, Any]:
+        print("🧭 FUNCTION NAME: handle_route, FILE_NAME: backend/generators/base_router.py")
+        # # Validate classification before using it
+        classification = self._validate_classification(classification)
+
         route = classification["category"]
         confidence = classification["confidence"]
 
@@ -69,6 +114,9 @@ class BaseRouter:
             "output_token_usage": {"classification": output_tokens},
             "time_taken": {"classification": time_taken},
         }
+
+        if sql_mode:
+            base_metadata["sql_mode"] = True
 
         if confidence < 50:
             return await self.handle_low_confidence_query(message, chat_history, classification, base_metadata)
@@ -91,6 +139,7 @@ class BaseRouter:
         classification: Dict[str, Any],
         base_metadata: Dict[str, Any],
     ) -> Dict[str, Any]:
+        print("🧭 FUNCTION NAME: handle_low_confidence_query, FILE_NAME: backend/generators/base_router.py")
         start_time = time.time()
         system_message, user_message = self.prompt_manager.get_low_confidence_prompt(message.message, classification)
 
@@ -110,6 +159,7 @@ class BaseRouter:
     async def handle_politics(
         self, message: Message, chat_history: List[Dict[str, str]], base_metadata: Dict[str, Any]
     ) -> Dict[str, Any]:
+        print("🧭 FUNCTION NAME: handle_politics, FILE_NAME: backend/generators/base_router.py")
         return self.response_formatter.format_response(
             "politics",
             json.dumps(
@@ -124,6 +174,7 @@ class BaseRouter:
     async def handle_chitchat(
         self, message: Message, chat_history: List[Dict[str, str]], base_metadata: Dict[str, Any]
     ) -> Dict[str, Any]:
+        print("🧭 FUNCTION NAME: handle_chitchat, FILE_NAME: backend/generators/base_router.py")
         start_time = time.time()
         system_message, user_message = self.prompt_manager.get_chitchat_prompt(message.message)
         print("system_message", system_message)
@@ -134,6 +185,7 @@ class BaseRouter:
             system_message=system_message,
             formatted_chat_history=chat_history,
             model=message.model,
+            sql_mode=base_metadata["sql_mode"] if "sql_mode" in base_metadata else True,
         )
 
         base_metadata["input_token_usage"]["generate"] = input_tokens
@@ -145,6 +197,7 @@ class BaseRouter:
     async def handle_vague_intent(
         self, message: Message, chat_history: List[Dict[str, str]], base_metadata: Dict[str, Any]
     ) -> Dict[str, Any]:
+        print("🧭 FUNCTION NAME: handle_vague_intent, FILE_NAME: backend/generators/base_router.py")
         response = await self.vague_intent_agent.run(message, chat_history)
 
         base_metadata["filters"] = response["filters"]
@@ -159,6 +212,7 @@ class BaseRouter:
     async def handle_clear_intent(
         self, message: Message, chat_history: List[Dict[str, str]], base_metadata: Dict[str, Any]
     ) -> Dict[str, Any]:
+        print("🧭 FUNCTION NAME: handle_clear_intent, FILE_NAME: backend/generators/base_router.py")
         response = await self.clear_intent_agent.run(message, chat_history)
 
         base_metadata["filters"] = response["filters"]
@@ -171,6 +225,7 @@ class BaseRouter:
         )
 
     async def handle_do_not_respond(self, base_metadata: Dict[str, Any]) -> Dict[str, Any]:
+        print("🧭 FUNCTION NAME: handle_do_not_respond, FILE_NAME: backend/generators/base_router.py")
         return self.response_formatter.format_response(
             "do_not_respond",
             json.dumps(
@@ -183,5 +238,6 @@ class BaseRouter:
         )
 
     async def handle_unknown_route(self, base_metadata: Dict[str, Any]) -> Dict[str, Any]:
+        print("🧭 FUNCTION NAME: handle_unknown_route, FILE_NAME: backend/generators/base_router.py")
         logger.error(f"Unknown route encountered: {base_metadata['classification_result']['category']}")
         return self.response_formatter.format_error_response("An error occurred while processing your request.")
